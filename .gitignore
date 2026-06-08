@@ -1,0 +1,85 @@
+# =============================================
+# this-is-for-you — 讲堂助手 Agent .gitignore
+# =============================================
+
+# -----------------------------------------------
+# macOS 系统文件
+# -----------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# -----------------------------------------------
+# 编辑器 / IDE
+# -----------------------------------------------
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.swp
+
+# -----------------------------------------------
+# Python 后端
+# -----------------------------------------------
+# 虚拟环境（体积大，不需要上传）
+backend/venv/
+backend/__pycache__/
+backend/*.pyc
+backend/*.pyo
+**/__pycache__/
+**/*.py[cod]
+
+# SQLite 数据库文件（含个人数据，不上传）
+backend/*.db
+backend/*.db-shm
+backend/*.db-wal
+
+# 后端运行日志
+backend/backend.log
+backend/generate_test.log
+
+# -----------------------------------------------
+# React / Node.js 前端
+# -----------------------------------------------
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/frontend.log
+frontend/*.local
+
+# npm / yarn / pnpm 调试日志
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# -----------------------------------------------
+# 临时测试 / 调试文件（根目录）
+# -----------------------------------------------
+*.log
+curl_test.log
+generate_test.log
+test_run.log
+
+# scratch 目录（个人调试脚本，不上传）
+scratch/
+
+# -----------------------------------------------
+# 敏感配置 / 密钥（绝对不能上传！）
+# -----------------------------------------------
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+config.secret.*
+
+# Claude / AI 工具缓存
+.claude/
