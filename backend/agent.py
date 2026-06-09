@@ -112,29 +112,34 @@ async def generate_speech_stream(
 ) -> AsyncGenerator[str, None]:
     print(">>> agent.py: generate_speech_stream started!", flush=True)
     """
-    一键流式生成/修改 PPT HTML 并自动提取演讲逐字稿备注的 SSE 接口。
-    底层免 Key 运行：通过子进程静默拉起本地配置好的 `claude` 命令行 (Claude Code)，
-    实时读取 stdout 字符流并以 SSE 格式 yield 吐给前端。
-    """
-    # 1. 判定是否需要针对主题进行联网检索
-    search_context = ""
-    if not feedback and not parameters.get("references_text"):
-        topic = parameters.get("topic", "")
-        if topic:
-            yield f"data: [INFO] 正在对主题 “{topic}” 进行直连联网检索，补充最新行业数据...\n\n"
-            search_results = await search_web(topic, db, count=4)
-            if search_results:
-                search_context = "\n【联网搜索到的最新背景参考数据】：\n"
-                for i, res in enumerate(search_results, 1):
-                    search_context += f"{i}. 标题: {res['title']}\n   链接: {res['link']}\n   摘要: {res['snippet']}\n\n"
-                yield "data: [INFO] 联网搜索完毕，开始拉起本地 Claude Code 规划构建 HTML PPT...\n\n"
-            else:
-                yield "data: [INFO] 未检索到相关网络数据，开始拉起本地 Claude Code 规划构建...\n\n"
+    一键流式生成/修改 PPT HTML 并自动提取演讲逐字稿备注的 SSE 接口。    # 2. 组装 System Prompt 与极简 PPT HTML 结构规范
+    sys_prompt = (
+        "你是一位深耕行业多年、善于在企业内部进行知识交流、经验分享和业务讲堂培训的资�    # 2. 组装 System Prompt 与极简 PPT HTML 结构规范
+    sys_prompt = (
+        "你是一位深耕行业多年、善于在企业内部进行知识交流、经验分享和业务讲堂培训的资深导师。\n"
+        "你的表达应当专业、亲切、通俗易懂，适合各级员工沟通学习。任务是直接生成一份符合 reveal.js 规范且排版极其精美的高清教学 PPT 网页正文 (HTML)。\n"
+        "必须严密结合用户的输入参数和内容大纲，进行幻灯片大纲规划。每一页幻灯片都是一个 slide，且每页必须包含演讲逐字稿备注。"
+    )
+
+    theme = parameters.get("theme", "minimal-white")
+    canvas_fx = parameters.get("canvasFx", "无")
+    
+    html_spec = (
+        "【PPT HTML 构建规范】\n"
+        "1. 必须是一个完整的、符合 HTML5 规范的单文件，必须包含完整的 <!DOCTYPE html> 开头与 </html> 结尾。\n"
+        "2. 在 <head> 中，必须精确引入以下样式 and 脚本资源（使用相对路径，不能修改）：\n"
+        "   - `<link rel=\"stylesheet\" href=\"../../assets/base.css\">`\n"
+        f"   - 主题样式：`<link rel=\"stylesheet\" href=\"../../assets/themes/{theme}.css\">`\n"
+        "   - 核心控制脚本：`<script src=\"../../assets/runtime.js\"></script>`\n"
+        "3. 在除封面外的每一页幻灯片右上角，必须加入 Logo 图片节点（采用如下精确相对路径引用）：\n"
+        "   `<img class=\"logo\" src=\"../../cosco_logo.png\" style=\"height: 28px; object-fit: contain;\" alt=\"Logo\" />`"��本：`<script src=\"../../assets/runtime.js\"></script>`\n"
+        "3. 在除封面外的每一页幻灯片右上角，必须加入 Logo 图片节点（采用如下精确相对路径引用）：\n"
+        "   `<img class=\"logo\" src=\"../../cosco_logo.png\" style=\"height: 28px; object-fit: contain;\" alt=\"Logo\" />`"  yield "data: [INFO] 未检索到相关网络数据，开始拉起本地 Claude Code 规划构建...\n\n"
 
     # 2. 组装 System Prompt 与极简 PPT HTML 结构规范
     sys_prompt = (
-        "你是一位善于化繁为简、将复杂知识拆解透彻的中远海运 (COSCO SHIPPING) 讲堂特邀导师。\n"
-        "你的任务是直接生成一份符合 reveal.js 规范且排版极其精美的高清教学 PPT 网页正文 (HTML)。\n"
+        "你是一位深耕中远海运 (COSCO SHIPPING) 多年、善于在集团内部进行知识交流、经验分享和业务讲堂培训的资深导师。\n"
+        "你的表达应当专业、亲切、通俗易懂，适合内部各级员工沟通学习。任务是直接生成一份符合 reveal.js 规范且排版极其精美的高清教学 PPT 网页正文 (HTML)。\n"
         "必须严密结合用户的输入参数和内容大纲，进行幻灯片大纲规划。每一页幻灯片都是一个 slide，且每页必须包含演讲逐字稿备注。"
     )
 
@@ -168,7 +173,11 @@ async def generate_speech_stream(
         "   - `kpi-grid` (多数据指标网格)\n"
         "   - `center-hero` (核心词汇或图表居中突出)\n"
         "7. 🎤【演讲逐字稿核心规范】：这是极其重要的一点。每一页幻灯片内部必须包含一个 `<aside class=\"notes\">` 或 `<div class=\"notes\">`，里面填入该页幻灯片在讲堂上的口语化演讲逐字稿（150-300字左右，导师化表达，生动接地气）。\n"
-        "8. 实例贯穿 (Walk-Through)：必须在幻灯片中设计专门的 Slide 页面对演讲稿里的实际业务例子进行图文或步步拆解 (Walk-Through)。"
+        "8. 实例贯穿 (Walk-Through)：必须在幻灯片中设计专门的 Slide 页面对演讲稿里的实际业务例子进行图文或步步拆解 (Walk-Through)。\n"
+        "9. ⚠️【排版与字号一致性核心约束（极其重要，防挤压）】:\n"
+        "   - 控制单页字数：单页幻灯片的文字内容（除 notes 备注外）应极其精炼，严防大段文本堆砌。幻灯片本身仅提炼核心论点、金句、公式或图表，不能把演讲逐字稿贴在页面上，避免造成页面拥挤、重叠。\n"
+        "   - 灵活决定 Layout：根据各页内容，智能选用最恰当的排版类，但必须保证全篇视觉层级的和谐统一。\n"
+        "   - 防止字号忽大忽小：页面内的 <h1>、<h2>、<p> 和列表等元素应当保持规范的默认字号层级，严禁使用混乱的内联 style=\"font-size: ...\" 来强行缩放文字。如果内容较多，请拆分为多页幻灯片展示，而不是在一页中强行塞入。"
     )
 
     # 3. 构造给本地 Claude Code 的 User Prompt
@@ -320,6 +329,40 @@ async def generate_speech_stream(
         os.makedirs(target_dir, exist_ok=True)
         target_file = os.path.join(target_dir, f"index_v{next_ver}.html")
         
+        # 注入支持前端 postMessage 秒级换肤与特效的脚本
+        hot_reload_script = """
+<script>
+  // 监听父窗口消息，实现零跨域障碍的秒级主题与特效实时换肤
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (data && data.type === "UPDATE_THEME_FX") {
+      if (data.theme) {
+        const links = document.querySelectorAll('link[rel="stylesheet"]');
+        for (const link of links) {
+          if (link.href && link.href.includes("/themes/")) {
+            const parts = link.href.split("/themes/");
+            link.href = parts[0] + "/themes/" + data.theme + ".css";
+            break;
+          }
+        }
+      }
+      if (data.canvasFx) {
+        document.querySelectorAll('.slide').forEach(slide => {
+          if (slide.getAttribute('data-fx') !== null) {
+            slide.setAttribute('data-fx', data.canvasFx);
+          }
+        });
+        if (window.FxRuntime && typeof window.FxRuntime.refresh === 'function') {
+          window.FxRuntime.refresh();
+        }
+      }
+    }
+  });
+</script>
+"""
+        if "</body>" in html_content:
+            html_content = html_content.replace("</body>", f"{hot_reload_script}\n</body>")
+
         with open(target_file, "w", encoding="utf-8") as f:
             f.write(html_content)
             
@@ -328,14 +371,15 @@ async def generate_speech_stream(
         # 正则提取备注
         extracted_notes = extract_speech_notes_from_html(html_content)
         
-        # 写入数据库
+        # 写入数据库，并绑定版本独立的参数配置
         new_ver = ConversationVersion(
             session_id=session_id,
             version_number=next_ver,
             user_feedback=feedback,
             speech_content=extracted_notes,
             ppt_content=preview_url,
-            qa_content=json.dumps({"takeaways": [], "qa": []})
+            qa_content=json.dumps({"takeaways": [], "qa": []}),
+            parameters=json.dumps(parameters)
         )
         db.add(new_ver)
         db.commit()

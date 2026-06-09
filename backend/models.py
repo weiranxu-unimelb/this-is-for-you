@@ -36,6 +36,7 @@ class ConversationVersion(SQLModel, table=True):
     speech_content: str = Field(nullable=False) # 演讲稿的 Markdown 内容
     ppt_content: Optional[str] = Field(default=None) # PPT 幻灯片结构的 JSON 串
     qa_content: Optional[str] = Field(default=None) # Q&A 问答及要点的 JSON 串
+    parameters: Optional[str] = Field(default=None) # 保存每次迭代独立的 parameters 配置
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 # 系统配置模型（管理默认 API Key, 警戒阈值, Agent 人设）

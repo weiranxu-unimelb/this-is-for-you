@@ -334,6 +334,7 @@ def get_session_versions(session_id: int, current_user: User = Depends(get_curre
             "ppt_content": ppt_data,
             "slides_url": slides_url,
             "qa_content": json.loads(v.qa_content) if v.qa_content else None,
+            "parameters": json.loads(v.parameters) if getattr(v, "parameters", None) else None,
             "created_at": v.created_at
         })
         
@@ -346,6 +347,40 @@ def get_session_versions(session_id: int, current_user: User = Depends(get_curre
 
 
 # ==================== AGENT / 大模型生成 接口 ====================
+
+import uuid
+import asyncio
+
+class QueueManager:
+    def __init__(self, max_concurrent=2):
+        self.max_concurrent = max_concurrent
+        self.running_tasks = set()
+        self.waiting_tasks = []  # 存储 (task_id, event)
+        self.lock = asyncio.Lock()
+
+    async def acquire(self, task_id):
+        async with self.lock:
+            if len(self.running_tasks) < self.max_concurrent and not self.waiting_tasks:
+                self.running_tasks.add(task_id)
+                return 0
+            
+            event = asyncio.Event()
+            self.waiting_tasks.append((task_id, event))
+            return len(self.waiting_tasks), event
+
+    async def release(self, task_id):
+        async with self.lock:
+            if task_id in self.running_tasks:
+                self.running_tasks.remove(task_id)
+            
+            self.waiting_tasks = [t for t in self.waiting_tasks if t[0] != task_id]
+            
+            for _, ev in self.waiting_tasks:
+                ev.set()
+                ev.clear()
+
+queue_manager = QueueManager(max_concurrent=2)
+
 
 @app.get("/api/agent/sessions/{session_id}/generate-speech")
 async def generate_speech_api(
@@ -382,14 +417,50 @@ async def generate_speech_api(
                 history_messages.append({"role": "assistant", "content": v.speech_content})
 
     params = json.loads(sess.parameters)
+    task_id = str(uuid.uuid4())
 
     # 包装流式响应生成器
     async def sse_event_stream():
+        # 1. 尝试获取生成通道
+        res = await queue_manager.acquire(task_id)
+        if res != 0:
+            pos, event = res
+            try:
+                while True:
+                    async with queue_manager.lock:
+                        if task_id in queue_manager.running_tasks:
+                            break
+                        # 重新计算在排队队列中的最新位置
+                        pos = -1
+                        for i, (tid, _) in enumerate(queue_manager.waiting_tasks):
+                            if tid == task_id:
+                                pos = i + 1
+                                break
+                    
+                    if pos == -1:
+                        break
+                        
+                    yield f"data: [INFO] 系统的生成通道正忙，您当前正在排队，前面还有 {pos} 个人，请稍候...\n\n"
+                    
+                    try:
+                        await asyncio.wait_for(event.wait(), timeout=2.0)
+                    except asyncio.TimeoutError:
+                        pass
+                    event.clear()
+            except asyncio.CancelledError:
+                await queue_manager.release(task_id)
+                raise
+
+        # 2. 通道已获取，开始生成
         try:
+            yield f"data: [INFO] 已为您分配生成通道，开始构建 PPT 与演讲稿...\n\n"
             async for chunk in generate_speech_stream(current_user, db, session_id, params, history_messages, feedback):
                 yield chunk
         except Exception as e:
             yield f"data: [ERROR] 生成失败: {str(e)}\n\n"
+        finally:
+            # 3. 彻底释放通道，并唤醒下一位
+            await queue_manager.release(task_id)
 
     return StreamingResponse(sse_event_stream(), media_type="text/event-stream")
 

@@ -6,7 +6,7 @@
 trap "echo -e '\n>>> 正在关闭服务...'; kill \$BACKEND_PID \$FRONTEND_PID 2>/dev/null; exit" SIGINT SIGTERM
 
 echo "=================================================="
-echo "    COSCO SHIPPING 讲堂助手 Agent 统一启动服务     "
+echo "          讲堂助手 Agent 统一启动服务             "
 echo "=================================================="
 
 # 检查后端虚拟环境

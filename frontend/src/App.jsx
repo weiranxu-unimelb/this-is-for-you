@@ -19,6 +19,134 @@ const THEMES = [
   "magazine-bold", "engineering-whiteprint"
 ];
 
+// 行内 Markdown 解析器（加粗、行内代码等）
+const parseInlineMarkdown = (text) => {
+  if (!text) return "";
+  
+  // 1. 处理加粗 **bold**
+  const boldParts = text.split(/\*\*([^*]+)\*\*/g);
+  if (boldParts.length > 1) {
+    return boldParts.map((part, idx) => {
+      if (idx % 2 === 1) {
+        return <strong key={idx} style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>{part}</strong>;
+      }
+      return parseInlineMarkdown(part);
+    });
+  }
+
+  // 2. 处理行内代码 `code`
+  const codeParts = text.split(/`([^`]+)`/g);
+  if (codeParts.length > 1) {
+    return codeParts.map((part, idx) => {
+      if (idx % 2 === 1) {
+        return <code key={idx} style={{ background: 'var(--bg-secondary)', padding: '2px 4px', borderRadius: '4px', fontFamily: 'monospace', fontSize: '12px' }}>{part}</code>;
+      }
+      return parseInlineMarkdown(part);
+    });
+  }
+
+  return text;
+};
+
+// 极简零依赖的 Markdown 段落/行级渲染器
+const renderMarkdown = (text) => {
+  if (!text) return null;
+  const lines = text.split("\n");
+  
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '14px', color: 'var(--text-primary)', lineHeight: '1.6' }}>
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        
+        // H1 标题
+        if (trimmed.startsWith("# ")) {
+          return (
+            <h1 key={idx} style={{ 
+              fontSize: '22px', fontWeight: 'bold', margin: '20px 0 10px 0', 
+              color: 'var(--cosco-blue)', borderBottom: '1px solid var(--border-color)', 
+              paddingBottom: '8px' 
+            }}>
+              {trimmed.replace("# ", "")}
+            </h1>
+          );
+        }
+        // H2 标题
+        if (trimmed.startsWith("## ")) {
+          return (
+            <h2 key={idx} style={{ 
+              fontSize: '18px', fontWeight: 'bold', margin: '16px 0 8px 0', 
+              color: 'var(--cosco-blue-hover, #003d7a)' 
+            }}>
+              {trimmed.replace("## ", "")}
+            </h2>
+          );
+        }
+        // H3 标题
+        if (trimmed.startsWith("### ")) {
+          return (
+            <h3 key={idx} style={{ 
+              fontSize: '15px', fontWeight: 'bold', margin: '12px 0 6px 0',
+              color: 'var(--text-primary)' 
+            }}>
+              {trimmed.replace("### ", "")}
+            </h3>
+          );
+        }
+        // 列表项
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+          return (
+            <div key={idx} style={{ 
+              display: 'flex', alignItems: 'flex-start', gap: '8px', 
+              paddingLeft: '12px', margin: '2px 0' 
+            }}>
+              <span style={{ color: 'var(--cosco-blue)', fontSize: '14px', lineHeight: '1.6' }}>•</span>
+              <span style={{ flex: 1 }}>{parseInlineMarkdown(trimmed.substring(2))}</span>
+            </div>
+          );
+        }
+        // 数字列表项
+        if (/^\d+\.\s/.test(trimmed)) {
+          const numMatch = trimmed.match(/^(\d+)\.\s(.*)/);
+          if (numMatch) {
+            return (
+              <div key={idx} style={{ 
+                display: 'flex', alignItems: 'flex-start', gap: '8px', 
+                paddingLeft: '12px', margin: '2px 0' 
+              }}>
+                <span style={{ color: 'var(--cosco-blue)', fontWeight: 'bold', minWidth: '16px' }}>{numMatch[1]}.</span>
+                <span style={{ flex: 1 }}>{parseInlineMarkdown(numMatch[2])}</span>
+              </div>
+            );
+          }
+        }
+        // 引用块
+        if (trimmed.startsWith("> ")) {
+          return (
+            <blockquote key={idx} style={{ 
+              borderLeft: '4px solid var(--cosco-blue)', background: 'var(--bg-secondary)', 
+              padding: '8px 14px', margin: '6px 0', borderRadius: '4px', 
+              color: 'var(--text-secondary)', fontStyle: 'italic' 
+            }}>
+              {parseInlineMarkdown(trimmed.substring(2))}
+            </blockquote>
+          );
+        }
+        // 空行
+        if (trimmed === "") {
+          return <div key={idx} style={{ height: '6px' }} />;
+        }
+        
+        // 普通段落
+        return (
+          <p key={idx} style={{ margin: '4px 0', textIndent: trimmed.startsWith(" ") ? '2em' : '0' }}>
+            {parseInlineMarkdown(line)}
+          </p>
+        );
+      })}
+    </div>
+  );
+};
+
 const TEMPLATES = [
   { value: "xhs-white-editorial", label: "小红书白底杂志风 (xhs-white-editorial)" },
   { value: "graphify-dark-graph", label: "暗底 + 力导向知识图谱 (graphify-dark-graph)" },
@@ -84,6 +212,7 @@ export default function App() {
     references_text: "",
     uploaded_files: []
   });
+  const [showRefPreviewModal, setShowRefPreviewModal] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const fileInputRef = useRef(null);
   // 聊天区追加文件上传（已有会话时的迭代修改附件）
@@ -118,6 +247,29 @@ export default function App() {
       fetchMe();
     }
   }, [token]);
+
+  // --- 切换版本时自动还原该版本独立的 parameters 配置参数 ---
+  useEffect(() => {
+    if (sessionDetail && sessionDetail.versions && sessionDetail.versions[activeVersionIndex]) {
+      const currentVersion = sessionDetail.versions[activeVersionIndex];
+      if (currentVersion.parameters) {
+        setParameters(currentVersion.parameters);
+      } else {
+        // 兼容未存有参数的旧版，降级使用 Session 级的参数
+        setParameters({
+          name: sessionDetail.parameters?.name || user?.username || "",
+          department: sessionDetail.parameters?.department || user?.department || "",
+          topic: sessionDetail.parameters?.topic || "",
+          key_points: sessionDetail.parameters?.key_points || "",
+          references_text: sessionDetail.parameters?.references_text || "",
+          uploaded_files: sessionDetail.parameters?.uploaded_files || [],
+          theme: sessionDetail.parameters?.theme || "minimal-white",
+          deckTemplate: sessionDetail.parameters?.deckTemplate || "presenter-mode-reveal",
+          canvasFx: sessionDetail.parameters?.canvasFx || "无"
+        });
+      }
+    }
+  }, [activeVersionIndex, sessionDetail]);
 
   const fetchMe = async () => {
     try {
@@ -345,9 +497,15 @@ export default function App() {
   const handleThemeChange = async (newTheme) => {
     setParameters(prev => ({ ...prev, theme: newTheme }));
     
-    // 1. 实时预览切换：修改 iframe 里的 link href
+    // 1. 实时预览切换：优先尝试发送 postMessage 绕过跨域限制实时换肤
     const iframe = document.getElementById("ppt-preview-iframe");
     if (iframe && iframe.contentWindow) {
+      iframe.contentWindow.postMessage({
+        type: "UPDATE_THEME_FX",
+        theme: newTheme,
+        canvasFx: parameters.canvasFx
+      }, "*");
+      
       try {
         const doc = iframe.contentDocument || iframe.contentWindow.document;
         const links = doc.getElementsByTagName("link");
@@ -357,9 +515,7 @@ export default function App() {
             break;
           }
         }
-      } catch (e) {
-        console.warn("Iframe DOM operation failed: ", e);
-      }
+      } catch (e) {}
     }
     
     // 2. 落盘保存
@@ -388,20 +544,25 @@ export default function App() {
   const handleCanvasFxChange = async (newFx) => {
     setParameters(prev => ({ ...prev, canvasFx: newFx }));
     
+    // 1. 实时特效切换：优先发送 postMessage
     const iframe = document.getElementById("ppt-preview-iframe");
     if (iframe && iframe.contentWindow) {
+      iframe.contentWindow.postMessage({
+        type: "UPDATE_THEME_FX",
+        theme: parameters.theme,
+        canvasFx: newFx
+      }, "*");
+      
       try {
         const doc = iframe.contentDocument || iframe.contentWindow.document;
         const slides = doc.querySelectorAll(".slide");
         slides.forEach(slide => {
           slide.setAttribute("data-fx", newFx === "无" ? "" : newFx);
         });
-      } catch (e) {
-        console.warn("Iframe DOM operation failed: ", e);
-      }
+      } catch (e) {}
     }
     
-    // 2. 落盘保存 并 重载 iframe
+    // 2. 落盘保存 并 重载 iframe 兜底
     if (currentVersion && currentVersion.slides_url) {
       try {
         const formData = new FormData();
@@ -419,7 +580,7 @@ export default function App() {
             if (iframe) {
               iframe.src = iframe.src;
             }
-          }, 100);
+          }, 200);
         }
       } catch (err) {
         console.error("Failed to save updated FX: ", err);
@@ -1049,8 +1210,8 @@ export default function App() {
               {currentSessionId ? (sessionDetail?.title || "讲堂详情") : "新建讲堂准备"}
             </h2>
             {isGenerating && (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "var(--accent-color)" }}>
-                <RefreshCw size={14} className="animate-spin" />
+              <div className="generating-pulse" style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" }}>
+                <RefreshCw size={12} className="animate-spin" />
                 <span>{generatingInfo}</span>
               </div>
             )}
@@ -1066,7 +1227,7 @@ export default function App() {
               
               <div className="form-grid">
                 <div className="form-group">
-                  <label className="form-label">姓名</label>
+                  <label className="form-label">姓名 <span style={{ color: '#ef4444' }}>*</span></label>
                   <input 
                     type="text" 
                     className="form-input" 
@@ -1076,7 +1237,7 @@ export default function App() {
                 </div>
                 
                 <div className="form-group">
-                  <label className="form-label">所属部门</label>
+                  <label className="form-label">所属部门 <span style={{ color: '#ef4444' }}>*</span></label>
                   <input 
                     type="text" 
                     className="form-input" 
@@ -1086,14 +1247,14 @@ export default function App() {
                 </div>
                 
                 <div className="form-group form-grid-full">
-                  <label className="form-label">讲堂主题 (Topic)</label>
+                  <label className="form-label">讲堂主题 (Topic) <span style={{ color: '#ef4444' }}>*</span></label>
                   <input 
                     type="text" 
                     className="form-input" 
                     placeholder="例如: 航运业绿色低碳转型的现状与未来思考"
                     value={parameters.topic} 
                     onChange={e => setParameters({ ...parameters, topic: e.target.value })}
-                    disabled={!!currentSessionId} // 会话建立后主题固定
+                    disabled={isGenerating}
                   />
                 </div>
 
@@ -1266,13 +1427,39 @@ export default function App() {
                           ))}
                         </div>
                         {parameters.references_text && (
-                          <div style={{ 
-                            fontSize: '11px', color: 'var(--text-secondary)', 
-                            background: 'var(--bg-primary)', padding: '6px 8px',
-                            borderRadius: 4, marginTop: 4, lineHeight: 1.5,
-                            maxHeight: '60px', overflow: 'hidden', width: '100%', boxSizing: 'border-box'
-                          }}>
-                            {parameters.references_text.slice(0, 180)}{parameters.references_text.length > 180 ? '…' : ''}
+                          <div style={{ width: '100%', marginTop: 4 }}>
+                            <div style={{ 
+                              fontSize: '11px', color: 'var(--text-secondary)', 
+                              background: 'var(--bg-primary)', padding: '6px 8px',
+                              borderRadius: 4, lineHeight: 1.5,
+                              maxHeight: '60px', overflow: 'hidden', width: '100%', boxSizing: 'border-box'
+                            }}>
+                              {parameters.references_text.slice(0, 180)}{parameters.references_text.length > 180 ? '…' : ''}
+                            </div>
+                            <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                              <button 
+                                type="button"
+                                style={{ background: 'none', border: 'none', color: 'var(--cosco-blue)', cursor: 'pointer', fontSize: '11px', padding: 0, textDecoration: 'underline' }}
+                                onClick={() => setShowRefPreviewModal(true)}
+                              >
+                                🔍 预览解析文本
+                              </button>
+                              <button 
+                                type="button"
+                                style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', fontSize: '11px', padding: 0, textDecoration: 'underline' }}
+                                onClick={() => {
+                                  const blob = new Blob([parameters.references_text], { type: 'text/plain;charset=utf-8' });
+                                  const url = URL.createObjectURL(blob);
+                                  const link = document.createElement('a');
+                                  link.href = url;
+                                  link.download = `references_${currentSessionId || 'export'}.txt`;
+                                  link.click();
+                                  URL.revokeObjectURL(url);
+                                }}
+                              >
+                                ↓ 下载参考资料
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1391,11 +1578,14 @@ export default function App() {
                 {/* 醒目的重新生成按钮 */}
                 <div style={{ 
                   display: "flex", alignItems: "center", justifyContent: "space-between",
-                  padding: "10px 0", marginBottom: "4px"
+                  padding: "12px 20px",
+                  borderBottom: "1px solid var(--border-color)",
+                  backgroundColor: "var(--bg-secondary)"
                 }}>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" }}>
-                    🔄 迭代修改
-                  </span>
+                  <div className="card-title" style={{ marginBottom: 0 }}>
+                    <RefreshCw size={15} />
+                    <span>版本迭代修改反馈</span>
+                  </div>
                   <button
                     style={{
                       display: "flex", alignItems: "center", gap: "6px",
@@ -1560,16 +1750,16 @@ export default function App() {
           <div className="artifacts-content">
             {/* 流式生成实时预览文本 */}
             {isGenerating && streamingText && activeTab === "speech" && (
-              <div className="speech-markdown">
-                <div style={{ whiteSpace: "pre-wrap" }}>{streamingText}</div>
+              <div className="speech-markdown" style={{ padding: '20px', overflowY: 'auto', maxHeight: '100%', boxSizing: 'border-box' }}>
+                {renderMarkdown(streamingText)}
               </div>
             )}
             
             {/* 非流式状态：正式演讲稿正文 */}
             {!isGenerating && activeTab === "speech" && (
-              <div className="speech-markdown">
+              <div className="speech-markdown" style={{ padding: '20px', overflowY: 'auto', maxHeight: '100%', boxSizing: 'border-box' }}>
                 {currentVersion ? (
-                  <div style={{ whiteSpace: "pre-wrap" }}>{currentVersion.speech_content}</div>
+                  renderMarkdown(currentVersion.speech_content)
                 ) : (
                   <div style={{ textAlign: "center", color: "var(--text-secondary)", marginTop: "100px", fontSize: "14px" }}>
                     <Info size={32} style={{ margin: "0 auto 12px auto", display: "block" }} />
@@ -1803,6 +1993,65 @@ export default function App() {
               </form>
 
               {/* 已全面升级为免 Key 直连本地 Claude Code 运行模式 */}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 5. 背景材料预览弹窗 ==================== */}
+      {showRefPreviewModal && (
+        <div className="modal-backdrop" onClick={() => setShowRefPreviewModal(false)}>
+          <div className="admin-modal" style={{ maxWidth: '750px', width: '90%' }} onClick={e => e.stopPropagation()}>
+            <div className="admin-header">
+              <h3 className="admin-header-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <FileText size={18} />
+                <span>已挂载参考背景材料原文</span>
+              </h3>
+              <button className="admin-close" onClick={() => setShowRefPreviewModal(false)}>[关闭]</button>
+            </div>
+            <div className="admin-body" style={{ padding: '20px' }}>
+              <div style={{
+                fontSize: '13px',
+                color: 'var(--text-primary)',
+                background: 'var(--bg-primary)',
+                padding: '16px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color)',
+                lineHeight: 1.6,
+                maxHeight: '450px',
+                overflowY: 'auto',
+                whiteSpace: 'pre-wrap',
+                fontFamily: 'monospace'
+              }}>
+                {parameters.references_text || "暂无参考文本内容"}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '16px', gap: '10px' }}>
+                <button
+                  type="button"
+                  style={{
+                    padding: '8px 16px', borderRadius: '6px', border: '1px solid var(--border-color)',
+                    background: 'var(--bg-secondary)', color: 'var(--text-secondary)', cursor: 'pointer', fontSize: '13px'
+                  }}
+                  onClick={() => setShowRefPreviewModal(false)}
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  style={{
+                    padding: '8px 16px', borderRadius: '6px', border: 'none',
+                    background: 'var(--cosco-blue)', color: '#fff', cursor: 'pointer', fontSize: '13px',
+                    fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px'
+                  }}
+                  onClick={() => {
+                    navigator.clipboard.writeText(parameters.references_text || "");
+                    showToast("已成功复制参考文本至剪贴板");
+                  }}
+                >
+                  <Copy size={14} />
+                  一键复制
+                </button>
+              </div>
             </div>
           </div>
         </div>
