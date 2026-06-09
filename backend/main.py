@@ -201,12 +201,13 @@ async def create_session(
     params = json.loads(parameters_json)
     
     # 如果上传了参考文件，进行解析并附加至 parameters 中
-    if file:
+    if file and file.filename:
         try:
             parsed_text = await parse_uploaded_file(file)
             # 拼接到参考资料中
             original_ref = params.get("references_text", "")
-            params["references_text"] = f"{original_ref}\n\n【参考附件《{file.filename}》内容提炼】:\n{parsed_text}".strip()
+            params["references_text"] = f"{original_ref}\n\n【参考附件《{file.filename}》】:\n{parsed_text}".strip()
+            params["uploaded_files"] = [file.filename]
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
             
@@ -224,23 +225,43 @@ async def create_session(
 
 
 @app.post("/api/sessions/{session_id}/update-parameters")
-def update_session_parameters(
+async def update_session_parameters(
     session_id: int,
     parameters_json: str = Form(...),
+    file: Optional[UploadFile] = File(None),
     current_user: User = Depends(get_current_user),
     session: SQLSession = Depends(get_session)
 ):
-    """更新会话的参数配置"""
+    """更新会话的参数配置，支持追加上传新的参考文件"""
     sess = session.exec(select(Session).where(Session.id == session_id)).first()
     if not sess:
         raise HTTPException(status_code=404, detail="会话不存在")
     if sess.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权操作该会话")
+    
+    params = json.loads(parameters_json)
+    
+    # 如果本次附带了新的参考文件，解析后追加到 references_text 中
+    if file and file.filename:
+        try:
+            parsed_text = await parse_uploaded_file(file)
+            original_ref = params.get("references_text", "")
+            params["references_text"] = f"{original_ref}\n\n【追加参考附件《{file.filename}》】:\n{parsed_text}".strip()
+            
+            uploaded_files = params.get("uploaded_files", [])
+            if not isinstance(uploaded_files, list):
+                uploaded_files = []
+            if file.filename not in uploaded_files:
+                uploaded_files.append(file.filename)
+            params["uploaded_files"] = uploaded_files
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         
-    sess.parameters = parameters_json
+    sess.parameters = json.dumps(params)
     session.add(sess)
     session.commit()
-    return {"message": "会话配置参数更新成功"}
+    return {"message": "会话配置参数更新成功", "parameters": params}
+
 
 
 @app.get("/api/sessions")

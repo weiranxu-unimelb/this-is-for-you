@@ -5,7 +5,8 @@ import {
   UserCheck, AlertTriangle, Database, Info, Copy, RefreshCw, Key
 } from "lucide-react";
 
-const API_BASE = "http://localhost:8000"; // 后端 API 地址
+// 后端 API 地址：动态侦测当前访问的域名/IP，以完美支持本地和同局域网设备访问
+const API_BASE = `${window.location.protocol}//${window.location.hostname}:8000`;
 
 const THEMES = [
   "minimal-white", "editorial-serif", "soft-pastel", "sharp-mono", "arctic-cool",
@@ -80,10 +81,15 @@ export default function App() {
     deckTemplate: "presenter-mode-reveal",
     canvasFx: "无",
     key_points: "",
-    references_text: ""
+    references_text: "",
+    uploaded_files: []
   });
   const [selectedFile, setSelectedFile] = useState(null);
   const fileInputRef = useRef(null);
+  // 聊天区追加文件上传（已有会话时的迭代修改附件）
+  const [chatSelectedFile, setChatSelectedFile] = useState(null);
+  const chatFileInputRef = useRef(null);
+
   
   // --- 个人 API 设置与改密表单 ---
   const [apiSettings, setApiSettings] = useState({ api_key: "", base_url: "", model: "deepseek-chat" });
@@ -238,10 +244,13 @@ export default function App() {
           topic: loadedParams.topic || "",
           key_points: loadedParams.key_points || "",
           references_text: loadedParams.references_text || "",
+          uploaded_files: loadedParams.uploaded_files || [],
           theme: loadedParams.theme || "minimal-white",
           deckTemplate: loadedParams.deckTemplate || "presenter-mode-reveal",
           canvasFx: loadedParams.canvasFx || "无"
         });
+        setSelectedFile(null);
+        setChatSelectedFile(null);
         setActiveTab("speech");
       }
     } catch (e) {
@@ -277,12 +286,14 @@ export default function App() {
     setCurrentSessionId(null);
     setSessionDetail(null);
     setSelectedFile(null);
+    setChatSelectedFile(null);
     setParameters({
       name: user?.username || "",
       department: user?.department || "",
       topic: "",
       key_points: "",
       references_text: "",
+      uploaded_files: [],
       theme: "minimal-white",
       deckTemplate: "presenter-mode-reveal",
       canvasFx: "无"
@@ -468,20 +479,32 @@ export default function App() {
       }
     }
     
-    // 1.5. 如果会话已存在，先将左侧参数配置更新同步到后端
+    // 1.5. 如果会话已存在，先将左侧参数配置更新同步到后端（顺带上传聊天框里新附加的文件）
     if (currentSessionId) {
       try {
         const updateFormData = new FormData();
         updateFormData.append("parameters_json", JSON.stringify(parameters));
-        await fetch(`${API_BASE}/api/sessions/${currentSessionId}/update-parameters`, {
+        // 如果聊天框里有新上传的文件，一并传给 update-parameters 接口进行解析追加
+        if (chatSelectedFile) {
+          updateFormData.append("file", chatSelectedFile);
+        }
+        const updateRes = await fetch(`${API_BASE}/api/sessions/${currentSessionId}/update-parameters`, {
           method: "POST",
           headers: { "Authorization": `Bearer ${token}` },
           body: updateFormData
         });
+        if (updateRes.ok) {
+          const updData = await updateRes.json();
+          // 如果后端返回了更新后的 parameters（含解析后的文件内容），同步更新本地 state
+          if (updData.parameters) {
+            setParameters(prev => ({ ...prev, references_text: updData.parameters.references_text || prev.references_text }));
+          }
+        }
       } catch (e) {
         console.warn("Failed to sync parameters to backend: ", e);
       }
     }
+
     
     // 2. 开启流式 SSE 生成演讲稿
     setIsGenerating(true);
@@ -513,9 +536,11 @@ export default function App() {
           setIsGenerating(false);
           setFeedbackInput("");
           setSelectedFile(null);
+          setChatSelectedFile(null); // 清空聊天区的追加文件
           handleSelectSession(sessId);
           checkTokenUsage();
           showToast("演讲稿生成并保存成功！");
+
         } else {
           // 普通流式文字输入
           try {
@@ -1157,41 +1182,129 @@ export default function App() {
                   />
                 </div>
 
-                {/* 文件拖拽/上传区域，只有新建会话时可用 */}
-                {!currentSessionId && (
-                  <div className="form-group form-grid-full">
-                    <label className="form-label">上传收集到的背景材料 (支持 PDF, Word, Excel, Txt)</label>
-                    <div 
-                      className="file-dropzone"
-                      onClick={() => fileInputRef.current.click()}
-                      onDragOver={(e) => { e.preventDefault(); }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-                          setSelectedFile(e.dataTransfer.files[0]);
-                        }
-                      }}
-                    >
-                      <Upload className="file-dropzone-icon" size={24} style={{ margin: "0 auto 8px auto" }} />
-                      <span className="file-dropzone-text">点击或将文件拖拽至此处上传进行解析</span>
-                      <input 
-                        type="file" 
-                        ref={fileInputRef} 
-                        style={{ display: "none" }} 
-                        accept=".pdf,.docx,.xlsx,.xls,.txt,.md,.csv"
-                        onChange={handleFileChange}
-                      />
-                    </div>
-                    {selectedFile && (
-                      <div className="file-selected-badge">
-                        <FileUp size={14} />
-                        <span>已选文件: {selectedFile.name} ({(selectedFile.size/1024).toFixed(1)} KB)</span>
-                        <button style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontWeight: "600" }} onClick={(e) => { e.stopPropagation(); setSelectedFile(null); }}>[清除]</button>
+                {/* 文件拖拽/上传区域：新建会话时可上传，会话建立后变为只读徽章显示 */}
+                <div className="form-group form-grid-full">
+                  <label className="form-label">上传收集到的背景材料 (支持 PDF, Word, Excel, Txt)</label>
+                  {!currentSessionId ? (
+                    <>
+                      <div 
+                        className="file-dropzone"
+                        onClick={() => fileInputRef.current.click()}
+                        onDragOver={(e) => { e.preventDefault(); }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                            setSelectedFile(e.dataTransfer.files[0]);
+                          }
+                        }}
+                      >
+                        <Upload className="file-dropzone-icon" size={24} style={{ margin: "0 auto 8px auto" }} />
+                        <span className="file-dropzone-text">
+                          {selectedFile ? `✅ 已选: ${selectedFile.name}` : "点击或将文件拖拽至此处上传进行解析"}
+                        </span>
+                        <input 
+                          type="file" 
+                          ref={fileInputRef} 
+                          style={{ display: "none" }} 
+                          accept=".pdf,.docx,.xlsx,.xls,.txt,.md,.csv"
+                          onChange={handleFileChange}
+                        />
                       </div>
-                    )}
-                  </div>
-                )}
-                
+                      {selectedFile && (
+                        <div className="file-selected-badge">
+                          <FileUp size={14} />
+                          <span>已选文件: {selectedFile.name} ({(selectedFile.size/1024).toFixed(1)} KB)</span>
+                          <button style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontWeight: "600" }} onClick={(e) => { e.stopPropagation(); setSelectedFile(null); }}>[清除]</button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    /* 会话已创建后：只读展示已上传的文件名，让用户始终知道当前会话用了哪份背景材料 */
+                    (parameters.uploaded_files && parameters.uploaded_files.length > 0) ? (
+                      <div className="file-selected-badge" style={{ opacity: 0.85, flexDirection: 'column', alignItems: 'flex-start', gap: 4, width: '100%', boxSizing: 'border-box' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between', width: '100%' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <FileUp size={14} />
+                            <span style={{ fontWeight: 600 }}>📎 已挂载背景材料附件:</span>
+                          </div>
+                          <button 
+                            style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontWeight: "600", fontSize: '11px', padding: 0 }} 
+                            onClick={async (e) => { 
+                              e.stopPropagation(); 
+                              if (window.confirm("确定要清除该讲堂的所有背景材料吗？")) {
+                                const updated = { ...parameters, uploaded_files: [], references_text: "" };
+                                setParameters(updated);
+                                if (currentSessionId) {
+                                  try {
+                                    const updateFormData = new FormData();
+                                    updateFormData.append("parameters_json", JSON.stringify(updated));
+                                    const res = await fetch(`${API_BASE}/api/sessions/${currentSessionId}/update-parameters`, {
+                                      method: "POST",
+                                      headers: { "Authorization": `Bearer ${token}` },
+                                      body: updateFormData
+                                    });
+                                    if (res.ok) {
+                                      showToast("已清除所有背景材料，请重新生成 PPT 启用新配置");
+                                    } else {
+                                      showToast("同步清除失败");
+                                    }
+                                  } catch (err) {
+                                    showToast("同步清除发生网络错误");
+                                  }
+                                }
+                              }
+                            }}
+                          >
+                            [清除全部]
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 18, width: '100%' }}>
+                          {parameters.uploaded_files.map((fname, idx) => (
+                            <div key={idx} style={{ fontSize: '12px', color: 'var(--cosco-blue)', wordBreak: 'break-all' }}>
+                              <strong>{fname}</strong>
+                            </div>
+                          ))}
+                        </div>
+                        {parameters.references_text && (
+                          <div style={{ 
+                            fontSize: '11px', color: 'var(--text-secondary)', 
+                            background: 'var(--bg-primary)', padding: '6px 8px',
+                            borderRadius: 4, marginTop: 4, lineHeight: 1.5,
+                            maxHeight: '60px', overflow: 'hidden', width: '100%', boxSizing: 'border-box'
+                          }}>
+                            {parameters.references_text.slice(0, 180)}{parameters.references_text.length > 180 ? '…' : ''}
+                          </div>
+                        )}
+                      </div>
+                    ) : selectedFile ? (
+                      <div className="file-selected-badge" style={{ opacity: 0.7 }}>
+                        <FileUp size={14} />
+                        <span>📎 本次会话已附加背景材料: <strong>{selectedFile.name}</strong>（{(selectedFile.size/1024).toFixed(1)} KB）</span>
+                      </div>
+                    ) : parameters.references_text ? (
+                      <div className="file-selected-badge" style={{ opacity: 0.85, flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <FileUp size={14} />
+                          <span style={{ fontWeight: 600 }}>📎 本次会话已附加背景材料参考文本</span>
+                        </div>
+                        {/* 显示参考文本的前180字摘要，让用户确认内容是否正确 */}
+                        <div style={{ 
+                          fontSize: '11px', color: 'var(--text-secondary)', 
+                          background: 'var(--bg-primary)', padding: '6px 8px',
+                          borderRadius: 4, marginTop: 4, lineHeight: 1.5,
+                          maxHeight: '60px', overflow: 'hidden'
+                        }}>
+                          {parameters.references_text.slice(0, 180)}{parameters.references_text.length > 180 ? '…' : ''}
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: "12px", color: "var(--text-secondary)", padding: "8px 0" }}>
+                        未上传背景材料，Claude 将根据主题自主规划内容。
+                      </div>
+                    )
+                  )}
+                </div>
+
                 <div className="form-group">
                   <label className="form-label">选用幻灯片主题 (Theme)</label>
                   <select 
@@ -1216,7 +1329,34 @@ export default function App() {
                       <option key={t.value} value={t.value}>{t.label}</option>
                     ))}
                   </select>
+                  {/* 模板预览/下载链接：用户可点击直接在新窗口预览模板 HTML */}
+                  <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <a 
+                      href={`${API_BASE}/static/html-ppt/templates/full-decks/${parameters.deckTemplate}/index.html`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ 
+                        fontSize: '12px', color: 'var(--cosco-blue)',
+                        display: 'flex', alignItems: 'center', gap: '4px',
+                        textDecoration: 'none'
+                      }}
+                    >
+                      <Info size={12} /> 预览模板效果
+                    </a>
+                    <a 
+                      href={`${API_BASE}/static/html-ppt/templates/full-decks/${parameters.deckTemplate}/index.html`}
+                      download={`${parameters.deckTemplate}.html`}
+                      style={{ 
+                        fontSize: '12px', color: 'var(--text-secondary)',
+                        display: 'flex', alignItems: 'center', gap: '4px',
+                        textDecoration: 'none'
+                      }}
+                    >
+                      ↓ 下载模板 HTML
+                    </a>
+                  </div>
                 </div>
+
 
                 <div className="form-group form-grid-full">
                   <label className="form-label">背景 Canvas FX 特效 (Canvas FX)</label>
@@ -1245,13 +1385,42 @@ export default function App() {
               )}
             </div>
             
-            {/* 反捷聊天反馈区域 */}
+            {/* 聊天反馈区域 */}
             {currentSessionId && (
               <div className="chat-section">
+                {/* 醒目的重新生成按钮 */}
+                <div style={{ 
+                  display: "flex", alignItems: "center", justifyContent: "space-between",
+                  padding: "10px 0", marginBottom: "4px"
+                }}>
+                  <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" }}>
+                    🔄 迭代修改
+                  </span>
+                  <button
+                    style={{
+                      display: "flex", alignItems: "center", gap: "6px",
+                      padding: "7px 16px", borderRadius: "8px",
+                      background: isGenerating
+                        ? "var(--bg-secondary)"
+                        : "linear-gradient(135deg, var(--cosco-blue) 0%, #1a56b0 100%)",
+                      color: isGenerating ? "var(--text-secondary)" : "#fff",
+                      border: "none", cursor: isGenerating ? "not-allowed" : "pointer",
+                      fontSize: "13px", fontWeight: 700,
+                      boxShadow: isGenerating ? "none" : "0 2px 10px rgba(0,61,122,0.35)",
+                      transition: "all 0.2s"
+                    }}
+                    onClick={() => handleGenerateSpeech(feedbackInput.trim() || null)}
+                    disabled={isGenerating}
+                  >
+                    <RefreshCw size={14} />
+                    重新生成 PPT
+                  </button>
+                </div>
+
                 <div className="chat-history">
                   <div className="chat-bubble assistant">
                     <div className="chat-bubble-meta">讲堂助手 Agent</div>
-                    这是当前的版本内容，如果您觉得不完全满意，请在下方提出具体修改意见，例如“把第一部分讲得更生动些”或“缩短第三页的数据分析部分”，我将立即为您调整！
+                    这是当前的版本内容，如果您觉得不完全满意，请在下方提出具体修改意见，例如"把第一部分讲得更生动些"或"缩短第三页的数据分析部分"，我将立即为您调整！也可以直接点击右上角「重新生成 PPT」。
                   </div>
                   {sessionDetail?.versions?.map((v, idx) => v.user_feedback && (
                     <div key={v.id} style={{ display: "flex", flexDirection: "column" }}>
@@ -1267,27 +1436,80 @@ export default function App() {
                   ))}
                 </div>
                 
-                <div className="chat-input-container">
-                  <textarea 
-                    className="chat-textarea" 
-                    placeholder="请输入对当前版本的改进意见... (例如: 将第三部分文风弄得更通俗懂一些)"
-                    value={feedbackInput}
-                    onChange={e => setFeedbackInput(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        if (feedbackInput.trim()) handleGenerateSpeech(feedbackInput.trim());
-                      }
-                    }}
-                    disabled={isGenerating}
-                  />
-                  <button 
-                    className="chat-send-btn"
-                    onClick={() => handleGenerateSpeech(feedbackInput.trim())}
-                    disabled={isGenerating || !feedbackInput.trim()}
-                  >
-                    <Send size={16} />
-                  </button>
+                <div className="chat-input-container" style={{ flexDirection: "column", gap: "6px" }}>
+                  {/* 展示当前已挂载的历史文件附件列表，给用户确定感 */}
+                  {parameters.uploaded_files && parameters.uploaded_files.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '2px' }}>
+                      {parameters.uploaded_files.map((fname, idx) => (
+                        <div key={idx} className="file-selected-badge" style={{ fontSize: '11px', padding: '2px 8px', background: 'rgba(0,61,122,0.05)', border: '1px dashed rgba(0,61,122,0.2)', color: 'var(--cosco-blue)' }}>
+                          <FileUp size={11} />
+                          <span>已挂载材料: <strong>{fname}</strong></span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {/* 聊天区选中文件时的提示徽章 */}
+                  {chatSelectedFile && (
+                    <div className="file-selected-badge" style={{ fontSize: "12px" }}>
+                      <FileUp size={13} />
+                      <span>附加: <strong>{chatSelectedFile.name}</strong>（{(chatSelectedFile.size/1024).toFixed(1)} KB）— 生成时将追加至参考材料</span>
+                      <button
+                        style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontSize: "12px", fontWeight: 600, marginLeft: "auto" }}
+                        onClick={() => setChatSelectedFile(null)}
+                      >✕</button>
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: "6px", alignItems: "flex-end" }}>
+                    {/* 文件附加按钮 */}
+                    <button
+                      title="追加上传新的参考文件（生成时将合并到参考材料中）"
+                      style={{
+                        flexShrink: 0, width: "36px", height: "36px",
+                        display: "flex", alignItems: "center", justifyContent: "center",
+                        background: chatSelectedFile ? "rgba(0,61,122,0.1)" : "var(--bg-secondary)",
+                        border: chatSelectedFile ? "1px solid var(--cosco-blue)" : "1px solid var(--border-color)",
+                        borderRadius: "8px", cursor: "pointer",
+                        color: chatSelectedFile ? "var(--cosco-blue)" : "var(--text-secondary)",
+                        transition: "all 0.2s"
+                      }}
+                      onClick={() => chatFileInputRef.current.click()}
+                      disabled={isGenerating}
+                    >
+                      <Upload size={15} />
+                    </button>
+                    <input
+                      type="file"
+                      ref={chatFileInputRef}
+                      style={{ display: "none" }}
+                      accept=".pdf,.docx,.xlsx,.xls,.txt,.md,.csv"
+                      onChange={e => {
+                        if (e.target.files && e.target.files[0]) {
+                          setChatSelectedFile(e.target.files[0]);
+                          showToast("已选择: " + e.target.files[0].name + "，点击重新生成时将追加至参考材料");
+                        }
+                      }}
+                    />
+                    <textarea 
+                      className="chat-textarea" 
+                      placeholder="请输入改进意见... 或直接点上方「重新生成 PPT」(Enter 发送)"
+                      value={feedbackInput}
+                      onChange={e => setFeedbackInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleGenerateSpeech(feedbackInput.trim() || null);
+                        }
+                      }}
+                      disabled={isGenerating}
+                    />
+                    <button 
+                      className="chat-send-btn"
+                      onClick={() => handleGenerateSpeech(feedbackInput.trim() || null)}
+                      disabled={isGenerating}
+                    >
+                      <Send size={16} />
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

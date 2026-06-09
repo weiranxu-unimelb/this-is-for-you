@@ -151,15 +151,24 @@ async def generate_speech_stream(
         "3. 在除封面外的每一页幻灯片右上角，必须加入中远海运的 Logo 图片节点（采用如下精确相对路径引用）：\n"
         "   `<img class=\"logo\" src=\"../../cosco_logo.png\" style=\"height: 28px; object-fit: contain;\" alt=\"COSCO SHIPPING\" />`\n"
         f"4. 特效支持：如果选用的 Canvas FX 为 '{canvas_fx}' 且不为 '无'，必须在对应的幻灯片 `<section class=\"slide ...\" data-fx=\"{canvas_fx}\">` 上设置 data-fx 属性，并在 `</body>` 结束标签前引入特效运行时：`<script src=\"../../assets/animations/fx-runtime.js\"></script>`\n"
-        "5. 幻灯片布局设计：每一页幻灯片对应一个 `<section class=\"slide {layout}\">`。根据内容选用以下类名（layout）以获得精致的 CSS 网格排版：\n"
+        "5. 【极其关键】所有幻灯片的 <section class=\"slide ...\"> 节点，必须统一放在一个 <div class=\"deck\"> 容器内部，结构如下：\n"
+        "   <body>\n"
+        "     <div class=\"deck\">\n"
+        "       <section class=\"slide cover\">...</section>\n"
+        "       <section class=\"slide toc\">...</section>\n"
+        "       ...其余 slides...\n"
+        "     </div>\n"
+        "   </body>\n"
+        "   注意：runtime.js 依赖 .deck 容器查找所有 .slide，缺少 .deck 则整个 PPT 无法渲染！\n"
+        "6. 幻灯片布局设计：每一页幻灯片对应一个 `<section class=\"slide {layout}\">`。根据内容选用以下类名（layout）以获得精致的 CSS 网格排版：\n"
         "   - `cover` (第一页封面)\n"
         "   - `toc` (目录页)\n"
         "   - `two-column` (双栏并排，包含 `<div class=\"cols\"><div class=\"col\">...</div></div>`)\n"
         "   - `timeline` (横向或纵向步骤图)\n"
         "   - `kpi-grid` (多数据指标网格)\n"
         "   - `center-hero` (核心词汇或图表居中突出)\n"
-        "6. 🎤【演讲逐字稿核心规范】：这是极其重要的一点。每一页幻灯片内部必须包含一个 `<aside class=\"notes\">` 或 `<div class=\"notes\">`，里面填入该页幻灯片在讲堂上的口语化演讲逐字稿（150-300字左右，导师化表达，生动接地气）。\n"
-        "7. 实例贯穿 (Walk-Through)：必须在幻灯片中设计专门的 Slide 页面对演讲稿里的实际业务例子进行图文或步步拆解 (Walk-Through)。"
+        "7. 🎤【演讲逐字稿核心规范】：这是极其重要的一点。每一页幻灯片内部必须包含一个 `<aside class=\"notes\">` 或 `<div class=\"notes\">`，里面填入该页幻灯片在讲堂上的口语化演讲逐字稿（150-300字左右，导师化表达，生动接地气）。\n"
+        "8. 实例贯穿 (Walk-Through)：必须在幻灯片中设计专门的 Slide 页面对演讲稿里的实际业务例子进行图文或步步拆解 (Walk-Through)。"
     )
 
     # 3. 构造给本地 Claude Code 的 User Prompt
@@ -184,6 +193,10 @@ async def generate_speech_stream(
         user_prompt = (
             f"【讲堂全局人设】\n{sys_prompt}\n\n"
             f"【HTML PPT 规范说明】\n{html_spec}\n\n"
+        )
+        if parameters.get("references_text"):
+            user_prompt += f"【参考背景材料说明】\n{parameters['references_text']}\n\n"
+        user_prompt += (
             f"【上一版生成的 HTML PPT】\n{prev_html if prev_html else '[无前序内容]'}\n\n"
             f"【用户的修改反馈意见】\n“{feedback}”\n\n"
             "请根据用户的改进反馈意见对上一版 HTML 进行修改。注意要保持原有的样式结构、姓名部门、相对路径引入和 notes 备注规范。直接输出修改后的全篇 HTML 代码，不要说多余的解释，不要用 ```html ... ``` 包裹。"
@@ -202,8 +215,7 @@ async def generate_speech_stream(
             f"7. 核心必讲内容要点: {parameters.get('key_points', '无')}\n"
         )
         if parameters.get("references_text"):
-            refined_ref = extract_core_context(parameters['references_text'])
-            user_prompt += f"\n【参考背景材料说明（已提炼核心干货）】\n{refined_ref}\n"
+            user_prompt += f"\n【参考背景材料说明】\n{parameters['references_text']}\n"
         if search_context:
             user_prompt += search_context
 
@@ -288,8 +300,21 @@ async def generate_speech_stream(
         if not html_content.strip():
             yield f"data: [ERROR] 大模型生成的输出中未能匹配到合法的 HTML 页面正文。输出预览：{completion_text[:200]}...\n\n"
             return
-            
-        # 写入物理路径
+
+        # 兜底修复：如果 claude 生成的 HTML 缺少 <div class="deck"> 包裹层，
+        # runtime.js 的 querySelector('.deck') 会返回 null 导致整个 PPT 空白渲染。
+        # 在此自动检测并注入 .deck 包裹，确保无论 claude 是否遵守规范 PPT 都能正常显示。
+        if 'class="deck"' not in html_content and "class='deck'" not in html_content:
+            print(">>> agent.py: 未检测到 .deck 容器，自动注入包裹层...", flush=True)
+            # 将 <body> 内所有 <section class="slide 内容替换为 <div class="deck"> 包裹形式
+            html_content = re.sub(
+                r'(<body[^>]*>)(.*?)(</body>)',
+                lambda m: m.group(1) + '\n<div class="deck">' + m.group(2) + '</div>\n' + m.group(3),
+                html_content,
+                flags=re.DOTALL | re.IGNORECASE
+            )
+            print(">>> agent.py: .deck 包裹注入完成。", flush=True)
+
         HTML_PPT_DIR = "/Users/xuweiran/.agents/skills/html-ppt"
         target_dir = os.path.join(HTML_PPT_DIR, "examples", str(session_id))
         os.makedirs(target_dir, exist_ok=True)
